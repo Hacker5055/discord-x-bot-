@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { MessageFlags, PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
+import { adminFixture, asText, own, REVIEWER, STRANGER, user } from './fixtures/admin.js';
+import { BOT_ROLE_ID, FAKE_API_SECRET, MOD_ID, OTHER_GUILD_ID, OWNER_ID } from './fixtures/discord.js';
+
+const content = (i) => i.replies.flatMap(([, value]) => value?.content ?? []).join('\n');
+const flags = P.KickMembers | P.ModerateMembers;
+
+test('owner staff-access reports room scope, native actor and bot permissions, and policy without changing anything', async () => {
+  const f = await adminFixture();
+  const mods = await f.team('moderation', { flags });
+  await f.team('support', { flags: P.Administrator, users: [STRANGER] });
+  await f.enable();
+  await f.admin.config.moderation(f.make(), { enabled: true });
+  await f.admin.config.moderation_policy(f.make(), { kick: 'owner', max_timeout: 40 });
+  const apiRole = f.api.roles.find(({ id }) => id === BOT_ROLE_ID);
+  apiRole.permissions = String(BigInt(apiRole.permissions) | P.KickMembers);
+  const inspect = (by, channel) => f.admin.config.staff_access(f.make({ channel: f.staffRoom }), { user: user(by), channel });
+  const before = await f.store.read();
+  const writes = f.api.writes.length;
+  const i = f.make({ command: 'admin', action: 'staff_access', fields: { user: user(MOD_ID), channel: f.staffRoom } });
+  await f.invoke(i);
+  assert.equal(i.replies[0][1].flags, MessageFlags.Ephemeral);
+  assert.match(content(i), new RegExp(f.staffRoom.id));
+  assert.match(content(i), /الإشراف: داخل نطاق التفويض/);
+  assert.match(content(i), /قراءة القضايا: متاح/);
+  assert.match(content(i), /سقف الكتم 40 دقيقة/);
+  assert.match(content(i), /الطرد: إعداد المالك مخلي الطرد للمالك بس/);
+  assert.match(content(i), /الكتم وفكّه: صلاحيات البوت الناقصة .*ModerateMembers/);
+  assert.match(asText(await inspect(MOD_ID, f.publicRoom)), /الروم مش ضمن نطاق الفريق/);
+  assert.match(asText(await inspect(STRANGER)), new RegExp(`قراءة القضايا: .*${mods.id}`));
+  const room = f.api.channel(f.staffRoom.id);
+  room.permission_overwrites.push(own(MOD_ID, 0n, P.UseApplicationCommands));
+  assert.match(asText(await inspect(MOD_ID)), /قراءة القضايا: ناقص Use Application Commands/);
+  room.permission_overwrites.pop();
+  room.permission_overwrites.push(own(MOD_ID, 0n, P.ViewChannel));
+  const blocked = asText(await inspect(MOD_ID));
+  assert.match(blocked, /الإشراف: داخل نطاق التفويض/);
+  assert.match(blocked, /قراءة القضايا: ناقص View Channel/);
+  assert.deepEqual(await f.store.read(), before);
+  assert.equal(f.api.writes.length, writes);
+});
+
+test('owner diagnostics and configuration history deny an administrator, a stale owner and another guild', async () => {
+  const f = await adminFixture();
+  const fakeOwner = f.make({ by: MOD_ID });
+  fakeOwner.memberPermissions = new PermissionsBitField(P.Administrator);
+  const call = (i) => [f.admin.config.staff_access(i, { user: user(MOD_ID) }), f.admin.config.settings_history(i)];
+  const outcomes = await Promise.allSettled(call(fakeOwner));
+  assert.deepEqual(outcomes.map(({ reason }) => reason.code), ['OWNER_REQUIRED', 'OWNER_REQUIRED']);
+  f.api.ownerId = REVIEWER;
+  const transferred = await Promise.allSettled(call(f.make({ ownerId: OWNER_ID })));
+  assert.deepEqual(transferred.map(({ reason }) => reason.code), ['OWNER_REQUIRED', 'OWNER_REQUIRED']);
+  const foreign = await Promise.allSettled(call(f.make({ guildId: OTHER_GUILD_ID })));
+  assert.deepEqual(foreign.map(({ reason }) => reason.code), ['ADMIN_SCOPE', 'ADMIN_SCOPE']);
+});
+
+test('settings history is filtered, paginated, private, and excludes operational records and sensitive text', async () => {
+  const f = await adminFixture();
+  await f.enable();
+  await f.team('support');
+  await f.room('site_staff', f.staffRoom);
+  await f.admin.config.pause(f.make(), { module: 'tickets', paused: true });
+  for (let n = 0; n < 13; n += 1) await f.admin.config.moderation_policy(f.make(), { kick: 'owner', max_timeout: 60 + n });
+  await f.admin.rules.edit(f.make(), { text: 'Unpublished rules text' });
+  await f.admin.core.edit((a) => {
+    a.audit.push({ team: 'moderation', action: 'case_note_added', target: FAKE_API_SECRET, at: f.now(), by: MOD_ID });
+    a.audit.push({ team: 'ops', action: 'incident_posted', target: 'operational-record', at: f.now(), by: MOD_ID });
+  });
+  const before = await f.store.read();
+  const writes = f.api.writes.length;
+  const i = f.make({ command: 'admin', action: 'settings_history', fields: { area: 'moderation', page: 2 } });
+  await f.invoke(i);
+  assert.equal(i.replies[0][1].flags, MessageFlags.Ephemeral);
+  assert.match(content(i), /الإشراف · 13 تغيير · 2\/2/);
+  assert.equal(content(i).match(/تعديل سياسة الطرد والكتم/g)?.length, 1);
+  assert.doesNotMatch(content(i), /تعديل تفويض فريق/);
+  const support = asText(await f.admin.config.settings_history(f.make(), { area: 'support' }));
+  for (const label of ['تعديل تفويض فريق', 'تغيير ربط روم', 'إيقاف ميزة مؤقتًا']) assert.ok(support.includes(label));
+  assert.doesNotMatch(support, /سياسة الطرد/);
+  const all = asText(await f.admin.config.settings_history(f.make()));
+  assert.ok(!all.includes(FAKE_API_SECRET));
+  assert.ok(!all.includes('case_note_added'));
+  assert.ok(!all.includes('operational-record'));
+  const members = asText(await f.admin.config.settings_history(f.make(), { area: 'members' }));
+  assert.match(members, /حفظ مسودة القوانين/);
+  assert.ok(!members.includes('Unpublished rules text'));
+  await assert.rejects(f.admin.config.settings_history(f.make(), { area: 'all', page: 3 }), { code: 'ADMIN_RANGE' });
+  assert.deepEqual(await f.store.read(), before);
+  assert.equal(f.api.writes.length, writes);
+});

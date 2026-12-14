@@ -1,7 +1,7 @@
 import { resolveRooms } from '../discord/state.js';
 import { AppError } from '../lib/errors.js';
-import { bridgeEnabled } from '../site/session.js';
-import { adminOf, audit, fixedChoice, idOf, INTERESTS, live, MODULES, onboardingRoleName, ROOM_TYPES, roomRef, TEAMS, TEXT_ROOMS } from './core.js';
+import { adminOf, audit, expectVersion, fixedChoice, idOf, INTERESTS, live, MODULES, onboardingRoleName, ROOM_TYPES, roomRef, TEAMS, TEXT_ROOMS } from './core.js';
+import { hasOpenTicket } from './records.js';
 
 export function configActions(c) {
   const changed = (i, action, target, update) => c.owner(i).then((by) => c.edit((a) => {
@@ -16,9 +16,9 @@ export function configActions(c) {
         if (!enabled && a.moderation) delete a.moderation.enabledBy;
       });
       return [enabled ? 'اتفعّلت أدوات الإدارة. الميزات اللي بتحتاج روم أو فريق لازم تتضبط الأول.' :
-        'أدوات الإدارة اتوقفت. انتهاء الوصول المؤقت والتهدئة يفضل شغّال للحماية.'];
+        'أدوات الإدارة اتوقفت. استرجاع أذونات الرومات المؤقتة يفضل شغّال للحماية. الركن الإسلامي له إعداد منفصل.'];
     },
-    async team(i, { team, role, channel }) {
+    async team(i, { team, role, channel, version }) {
       fixedChoice(TEAMS, team);
       const by = await c.owner(i);
       const roleId = idOf(role?.id);
@@ -29,10 +29,11 @@ export function configActions(c) {
         throw new AppError('ADMIN_TEAM_ROLE', 'اختار رول فريق مخصص، مش رول VIP أو Creator أو رول بوت.');
       }
       await c.edit((a) => {
+        expectVersion(a, version);
         if (Object.values(a.interests).includes(roleId)) throw new AppError('ADMIN_TEAM_ROLE', 'رول الاهتمام ما ينفعش يتستخدم للتفويض.');
         const prior = a.teams[team];
         if (team === 'support' && prior?.roleId && prior.roleId !== roleId &&
-          Object.values(a.requests).some((r) => r.kind === 'ticket' && !r.closedAt)) {
+          Object.values(a.requests).some(hasOpenTicket)) {
           throw new AppError('ADMIN_ACTIVE_TICKETS', 'اقفل تذاكر الدعم الحالية قبل تغيير رول الفريق.');
         }
         const rooms = prior?.roleId === roleId ? [...new Set([...prior.rooms, destination.id])] : [destination.id];
@@ -54,7 +55,7 @@ export function configActions(c) {
       });
       return ['اتلغى نطاق التفويض للأوامر. صلاحيات ديسكورد اليدوية والرومات الموجودة ما اتغيّرتش.'];
     },
-    async room(i, { purpose, channel }) {
+    async room(i, { purpose, channel, version }) {
       fixedChoice(Object.keys(ROOM_TYPES), purpose);
       const by = await c.owner(i);
       const w = await c.world();
@@ -62,6 +63,7 @@ export function configActions(c) {
       const base = resolveRooms(w.channels, c.config);
       const protectedCategory = ['ticket_category', 'voice_category'].includes(purpose);
       await c.edit((a) => {
+        expectVersion(a, version);
         if (protectedCategory && (destination.id === base.category?.id ||
           (purpose === 'ticket_category' ? a.rooms.voice_category : a.rooms.ticket_category) === destination.id)) {
           throw new AppError('ADMIN_CATEGORY', 'اختار كاتيجوري منفصلة مش كاتيجوري BLACK X أو كاتيجوري ميزة تانية.');
@@ -78,7 +80,7 @@ export function configActions(c) {
           }
         }
         if (purpose === 'ticket_category' && a.rooms[purpose] && a.rooms[purpose] !== destination.id &&
-          Object.values(a.requests).some((r) => r.kind === 'ticket' && !r.closedAt)) {
+          Object.values(a.requests).some(hasOpenTicket)) {
           throw new AppError('ADMIN_ACTIVE_TICKETS', 'اقفل التذاكر المفتوحة قبل تغيير كاتيجوري الدعم.');
         }
         if (purpose === 'incident' && a.rooms[purpose] && a.rooms[purpose] !== destination.id &&
@@ -126,16 +128,6 @@ export function configActions(c) {
       });
       return [enabled ? 'اتفعّل ربط الموقع للحسابات المرتبطة. التذاكر تحتاج إعداد الدعم وتفعيل الإدارة.' :
         'اتوقف ربط الموقع ومشاركة الردود الجديدة. تذاكر ديسكورد وسجلها لم يتغيروا.'];
-    },
-    async panel(i) {
-      await c.owner(i);
-      const a = adminOf(await c.read());
-      return [`أدوات الإدارة: ${a.enabled ? 'مفعّلة' : 'متوقفة'}.`,
-        `ربط الموقع: ${bridgeEnabled(c, a) ? 'مفعّل' : 'متوقف'}.`,
-        `الميزات المتوقفة: ${Object.keys(a.paused).join('، ') || 'مفيش'}.`,
-        ...Object.entries(a.rooms).map(([key, id]) => `• \`${key}\`: ${roomRef(id)}`),
-        ...Object.entries(a.teams).map(([key, { rooms, roleId }]) => `• فريق \`${key}\` (رول \`${roleId}\`): ${rooms.map(roomRef).join('، ') || 'مفيش نطاق'}`),
-        `الرومات الصوتية: ${c.config.adminVoice ? 'Gateway مفعّل' : 'اختيارية، لسه متوقفة'}. AutoMod: ${c.config.adminAutoMod ? 'Gateway مفعّل' : 'اختياري، لسه متوقف'}.`];
     },
   };
 }

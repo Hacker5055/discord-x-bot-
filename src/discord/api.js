@@ -115,8 +115,12 @@ export class DiscordApi {
   getChannel(channelId) { return this.#request('GET', `/channels/${channelId}`); }
   updateChannel(channelId, data, options) { return this.#request('PATCH', `/channels/${channelId}`, data, undefined, options); }
   deleteChannel(channelId) { return this.#request('DELETE', `/channels/${channelId}`, undefined, undefined, { guarded: true }); }
-  putOverwrite(channelId, id, data) { return this.#request('PUT', `/channels/${channelId}/permissions/${id}`, data, undefined, { guarded: true }); }
-  deleteOverwrite(channelId, id) { return this.#request('DELETE', `/channels/${channelId}/permissions/${id}`, undefined, undefined, { guarded: true }); }
+  putOverwrite(channelId, id, data, { reason } = {}) {
+    return this.#request('PUT', `/channels/${channelId}/permissions/${id}`, data, undefined, { guarded: true, reason });
+  }
+  deleteOverwrite(channelId, id, { reason } = {}) {
+    return this.#request('DELETE', `/channels/${channelId}/permissions/${id}`, undefined, undefined, { guarded: true, reason });
+  }
   moveMember(guildId, userId, channelId) {
     return this.#request('PATCH', `/guilds/${guildId}/members/${userId}`, { channel_id: channelId }, undefined, { guarded: true });
   }
@@ -128,6 +132,9 @@ export class DiscordApi {
   }
   getChannelAudits(guildId, after) {
     return this.#request('GET', `/guilds/${guildId}/audit-logs?action_type=11&limit=100&after=${after}`);
+  }
+  getRoomAudits(guildId, after) {
+    return this.#request('GET', `/guilds/${guildId}/audit-logs?limit=100&after=${after}`, undefined, undefined, { guarded: true });
   }
   getActiveThreads(guildId) { return this.#request('GET', `/guilds/${guildId}/threads/active`); }
   createForumPost(channelId, data, recover) { return this.#request('POST', `/channels/${channelId}/threads`, data, recover); }

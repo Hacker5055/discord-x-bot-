@@ -31,6 +31,7 @@ export const nonce = (key) => createHash('sha256').update(key).digest('hex').sli
 export const notFound = () => new AppError('ADMIN_NOT_FOUND', 'السجل مش موجود أو مش متاح لك.', 404);
 export const denied = () => new AppError('ADMIN_SCOPE', 'الأمر محتاج فريقًا مخوّلًا وصلاحية في الروم المقصود.', 403);
 export const stale = () => new AppError('ADMIN_STALE', 'الإعداد أو الحالة اتغيّروا. افتح الأمر من جديد.', 409);
+export const expectVersion = (a, version) => { if (version !== undefined && a.version !== version) throw stale(); };
 export const isMissing = (error) => error instanceof DiscordApiError && error.status === 404;
 export const limits = (collection, max) => {
   if (Object.keys(collection).length >= max) throw new AppError('ADMIN_LIMIT', 'وصلت للحد الأقصى من السجلات للميزة دي.', 409);
@@ -52,6 +53,21 @@ export const within = (value, min, max) => {
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new AppError('ADMIN_RANGE', `اختار رقمًا من ${min} إلى ${max}.`);
   return value;
 };
+export function paginate(items, page, size = 12) {
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const number = page ?? 1;
+  within(number, 1, pages);
+  return { items: items.slice((number - 1) * size, number * size), number, pages };
+}
+export async function guildMember(c, by) {
+  idOf(by);
+  const member = await c.api.getMember(c.guildId, by).catch((error) => {
+    if (isMissing(error) && error.discordCode === 10007) return null;
+    throw error;
+  });
+  if (member !== null && (member?.user?.id !== by || !Array.isArray(member.roles))) throw stale();
+  return member;
+}
 export const future = (at, now) => {
   if (!Number.isFinite(at) || at < now + 60_000 || at > now + 45 * DAY) {
     throw new AppError('ADMIN_DATE', 'اختار موعدًا بعد دقيقة على الأقل وخلال ٤٥ يوم.');

@@ -143,3 +143,19 @@ test('member actions use guild-member REST routes, a correlation audit reason, a
   assert.deepEqual(JSON.parse(calls[1].options.body), { communication_disabled_until: until });
   assert.deepEqual(JSON.parse(calls[2].options.body), { communication_disabled_until: null });
 });
+
+test('temporary lock reads unfiltered audit entries and uses guarded single-overwrite REST writes', async () => {
+  const reason = 'BLACK X room lock 100000000000000099';
+  const channel = '100000000000000111';
+  const { api, calls, waits } = stub(jsonResponse(200, { audit_log_entries: [] }), new Response(null, { status: 204 }), jsonResponse(502, {}));
+  assert.deepEqual(await api.getRoomAudits(GUILD_ID, '0'), { audit_log_entries: [] });
+  await api.putOverwrite(channel, GUILD_ID, { type: 0, allow: '0', deny: '2048' }, { reason });
+  await assert.rejects(api.deleteOverwrite(channel, GUILD_ID, { reason }), { status: 502 });
+  assert.match(calls[0].url, /\/audit-logs\?limit=100&after=0$/);
+  assert.deepEqual(calls.map(({ options }) => options.method), ['GET', 'PUT', 'DELETE']);
+  for (const { url, options } of calls.slice(1)) {
+    assert.equal(url, `https://discord.com/api/v10/channels/${channel}/permissions/${GUILD_ID}`);
+    assert.equal(options.headers['x-audit-log-reason'], encodeURIComponent(reason));
+  }
+  assert.deepEqual(waits, []);
+});

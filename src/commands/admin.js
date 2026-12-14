@@ -1,14 +1,23 @@
-import { ChannelType as C, PermissionFlagsBits as P, SlashCommandBuilder } from 'discord.js';
+import { ApplicationCommandType, ChannelType as C, ContextMenuCommandBuilder, PermissionFlagsBits as P, SlashCommandBuilder } from 'discord.js';
 import { adminUnavailable } from '../admin/index.js';
 import { adminOf, INTERESTS, MODULES, ROOM_TYPES, TEAMS, TEXT_ROOMS } from '../admin/core.js';
 import { PROFILES, SETUP_TYPES } from '../admin/channel-plan.js';
+import { EXPOSURE_AREAS } from '../admin/exposure.js';
+import { KICK_POLICIES, MAX_TIMEOUT_MINUTES } from '../admin/moderation.js';
+import { MAX_CASE_NOTE, MAX_FOLLOWUP_HOURS } from '../admin/moderation-workflow.js';
+import { SETTINGS_AUDIT_AREAS } from '../admin/owner-tools.js';
+import { ticketPriorities } from '../admin/records.js';
+import { MAX_SHIFT_MINUTES, MIN_SHIFT_MINUTES } from '../admin/shifts.js';
+import { MAX_SUPPORT_HOURS, SUPPORT_FOCUS_VIEWS, TICKET_CATEGORIES, TICKET_WAITING } from '../admin/support-queue.js';
+import { MAX_TICKET_NOTE } from '../admin/ticket-desk.js';
 import { SOCIAL_PLATFORMS } from '../admin/welcome.js';
 import { AppError } from '../lib/errors.js';
 
 const option = (type, name, description, more, required = true) => ({ type, name, description, more, required });
 const text = (name, description, max, required = true) => option('String', name, description, (o) => o.setMaxLength(max), required);
-const choice = (name, description, values) => option('String', name, description, (o) => o.addChoices(...values.map((value) => ({ name: value, value }))));
-const integer = (name, description, min, max) => option('Integer', name, description, (o) => o.setMinValue(min).setMaxValue(max));
+const choice = (name, description, values, required = true) => option('String', name, description, (o) => o.addChoices(...values.map((value) => ({ name: value, value }))), required);
+const integer = (name, description, min, max, required = true) => option('Integer', name, description, (o) => o.setMinValue(min).setMaxValue(max), required);
+const page = () => integer('page', 'رقم صفحة النتايج', 1, 25, false);
 const bool = (name, description, required = false) => option('Boolean', name, description, undefined, required);
 const channel = (name = 'channel', description = 'الروم المقصود', types = TEXT_ROOMS, required = true) => option('Channel', name, description, (o) => o.addChannelTypes(...types), required);
 const user = (description = 'العضو المقصود', required = true) => option('User', 'user', description, undefined, required);
@@ -58,6 +67,14 @@ function command(name, description, service, routes, { single = false, owner = f
   };
 }
 
+export const reportMessageCommand = {
+  data: new ContextMenuCommandBuilder().setName('بلّغ عن الرسالة').setType(ApplicationCommandType.Message),
+  run(i, { admin }) {
+    if (!admin) throw adminUnavailable();
+    return admin.reports.submit(i);
+  },
+};
+
 export const adminCommands = [
   command('admin', 'تفعيل وتنظيم أدوات إدارة BLACK X (للمالك)', 'config', [
     r('enable', 'فعّل أو أوقف أدوات الإدارة الجديدة', bool('enabled', 'حالة أدوات الإدارة', true)),
@@ -68,9 +85,25 @@ export const adminCommands = [
     r('interest', 'اضبط رول اهتمام عادي في لوحة ابدأ هنا', choice('interest', 'نوع الاهتمام', Object.keys(INTERESTS)), role(false)),
     r('pause', 'أوقف ميزة واحدة أو رجّعها من غير ريستارت', choice('module', 'اسم الميزة', MODULES), bool('paused', 'توقف مؤقت', true)),
     r('bridge', 'تفعيل أو إيقاف ربط الموقع من غير تغيير التذاكر', bool('enabled', 'حالة ربط الموقع', true)),
-    method(r('settings', 'اعرض التفعيل والتفويض والرومات المربوطة'), 'panel'),
+    method(r('settings', 'افتح لوحة إعدادات خاصة للمالك'), 'panel'),
+    r('dashboard', 'افتح مركز قيادة خاص للمالك فيه الدعم والإشراف والتشغيل'),
     r('health', 'فحص خاص لروابط الدعم وصلاحيات البوت والإشراف من غير تعديل'),
+    r('exposure', 'راجع صلاحيات الرولات واختيارات الدخول وخصوصية الرومات، من غير تعديل',
+      choice('area', 'الجزء اللي هتراجعه', EXPOSURE_AREAS, false), integer('page', 'رقم صفحة النتايج', 1, 100, false)),
+    r('support_sla', 'اعرض أو اضبط هدف وقت أول رد من آخر فتح للتذكرة',
+      integer('normal_hours', 'ساعات التذاكر العادية', 1, MAX_SUPPORT_HOURS, false), integer('urgent_hours', 'ساعات التذاكر العاجلة', 1, MAX_SUPPORT_HOURS, false)),
+    r('staff_access', 'افحص تفويض عضو وأذوناته في روم معيّن من غير تعديل', user(),
+      channel('channel', 'لو فاضي هيفحص الروم الحالي', TEXT_ROOMS, false)),
+    r('settings_history', 'اعرض سجل تغييرات الإعدادات المحفوظ للمالك', choice('area', 'القسم؛ لو فاضي يعرض الكل', SETTINGS_AUDIT_AREAS, false), page()),
     r('moderation', 'فعّل أو أوقف أوامر طرد وكتم الأعضاء بلا تغيير للرولات', bool('enabled', 'تفعيل أوامر الطرد والكتم', true)),
+    r('moderation_policy', 'حدد مين يطرد وأقصى مدة للكتم', choice('kick', 'مالك فقط أو المالك والمشرفون المخوّلون', KICK_POLICIES),
+      integer('max_timeout', 'أقصى مدة كتم بالدقايق', 1, MAX_TIMEOUT_MINUTES)),
+    r('moderation_log', 'اربط سجل الإشراف بروم خاص؛ سيب الروم فاضي للإيقاف', channel('channel', 'روم خاص بفريق الإشراف', TEXT_ROOMS, false)),
+    r('reminders', 'شغّل أو وقّف آية وحديث بالتبادل كل عشر دقايق', bool('enabled', 'حالة النشر', true),
+      channel('channel', 'روم الركن الإسلامي', [C.GuildText], false)),
+    r('message_reports', 'شغّل أو وقّف بلاغات الرسائل لصندوق الدعم الخاص', bool('enabled', 'حالة البلاغات', true)),
+    r('ai', 'للمالك: اعرض حالة BLACK Z أو فعّله أو وقّفه', bool('enabled', 'اتركه فاضي لعرض الحالة'),
+      channel('channel', 'اختياري مع التفعيل: روم المنشن العام الوحيد', [C.GuildText], false)),
     r('moderation_review', 'سجّل مراجعة إجراء غير مؤكد من غير إعادة التنفيذ', id(), bool('confirm', 'راجعت حالة العضو وسجل Discord', true)),
   ], { owner: true }),
   command('help', 'دليل BLACK X الخاص: القوانين والدعم وأوامر الأعضاء', 'overview', [r('help', 'دليل الأعضاء')], { single: true }),
@@ -80,6 +113,17 @@ export const adminCommands = [
       bool('retry_unconfirmed', 'للمالك: أعد النشر فقط لو اتأكدت إن اللوحة مش موجودة')),
     r('open', 'افتح تذكرة خاصة من روم الدعم', choice('type', 'نوع الطلب', ['site', 'report'])),
     r('claim', 'استلم تذكرة لفريق الدعم', id()),
+    r('transfer', 'حوّل مسؤولية التذكرة لعضو دعم مخوّل', id(), user('عضو الدعم اللي هيستلم التذكرة')),
+    r('priority', 'غيّر أولوية التذكرة في صندوق الدعم', id(), choice('level', 'أولوية التذكرة', ticketPriorities)),
+    r('release', 'رجّع التذكرة للطابور من غير مسؤول، من غير إغلاق', id()),
+    r('triage', 'اعرض أو عدّل تصنيف التذكرة والدور وميعاد المتابعة داخليًا', id(),
+      choice('category', 'نوع المشكلة؛ none لإزالة التصنيف', Object.keys(TICKET_CATEGORIES), false),
+      choice('waiting', 'الدور على الدعم أو صاحب التذكرة', Object.keys(TICKET_WAITING), false),
+      integer('followup_hours', 'ساعات لحد المتابعة؛ صفر لإزالة الموعد', 0, MAX_SUPPORT_HOURS, false)),
+    r('note', 'احفظ ملاحظة داخلية لفريق الدعم من غير نشر', id(), text('note', 'ملاحظة خاصة بدون أسرار أو بيانات دخول', MAX_TICKET_NOTE)),
+    r('notes', 'اعرض الملاحظات الداخلية للتذكرة في رد خاص', id(), page()),
+    r('remove_note', 'امسح ملاحظة داخلية كتبتها، أو أي ملاحظة بصفتك المالك', id(), text('note_id', 'معرّف الملاحظة من /ticket notes', 20)),
+    r('reopen', 'افتح تذكرة مقفولة في نفس الروم من غير حذف التاريخ', id(), bool('retry_unconfirmed', 'أعد المحاولة بس لو راجعت الروم ولسه مقفول للكتابة')),
     r('reply', 'ابعت ردًا في روم التذكرة واحسب أول رد', id(), text('body', 'الرد الخاص بصاحب التذكرة', 1000),
       bool('share', 'شارك الرد أيضًا في الموقع لصاحب التذكرة والدعم')),
     r('share', 'صاحب التذكرة: ابعت رسالة مشتركة من داخل روم تذكرتك', id(), text('body', 'الرسالة المشتركة مع الموقع', 1000)),
@@ -88,6 +132,13 @@ export const adminCommands = [
   ]),
   command('staff', 'متابعة الطلبات والمهام والسجل داخل الفريق', 'staff', [
     r('inbox', 'اعرض الطلبات المفتوحة', team()), r('detail', 'اعرض تفاصيل طلب حسب صلاحيات الفريق', team(), id()),
+    r('focus', 'فلتر التذاكر بالأولوية والتصنيف ومواعيد الرد والمتابعة', choice('view', 'نوع التذاكر اللي عايز تشوفها', SUPPORT_FOCUS_VIEWS, false),
+      page(), choice('category', 'فلتر إضافي حسب التصنيف', Object.keys(TICKET_CATEGORIES), false)),
+    r('clock_in', 'سجّل تواجدك في وردية الفريق لوقت محدد، بدون رول', team(),
+      integer('minutes', 'مدة الوردية بالدقايق؛ الافتراضي 120', MIN_SHIFT_MINUTES, MAX_SHIFT_MINUTES, false)),
+    r('clock_out', 'انهِ الوردية من غير تغيير المهام أو التذاكر', team(), user('اختياري للمالك: إنهاء وردية عضو آخر', false)),
+    r('roster', 'اعرض أفراد الفريق اللي عندهم وردية وتفويض ساريين', team()),
+    r('resolve_report', 'اقفل بلاغ رسالة راجعته في روم الدعم الخاص', id(), reason()),
     r('audit', 'اعرض آخر الإجراءات بدون نصوص المحادثات', team()),
     r('task', 'سجّل مهمة بموعد ومسؤول', team(), user('المسؤول من نفس الفريق'), title(), when('due')),
     r('done', 'علّم مهمة كمكتملة', team(), id()), r('handoff', 'ملخص تسليم الوردية', team()),
@@ -95,7 +146,15 @@ export const adminCommands = [
   ]),
   command('mod', 'التنبيهات والاستئناف وسجل إجراءات الإشراف', 'mod', [
     r('warn', 'سجّل تنبيهًا إداريًا من غير DM', user(), reason()), r('history', 'اعرض سجل تنبيهات العضو', user()),
+    r('desk', 'افتح مكتب إشراف خاص بأزرار لتصفية القضايا ومتابعتها', user('اختياري: فلتر القضايا على عضو محدد', false)),
     r('cases', 'اعرض آخر إجراءات الطرد والكتم في رد خاص للمشرفين', user('اختياري: اعرض إجراءات عضو واحد', false)),
+    r('case', 'اعرض إجراء إشراف واحد ومتابعته في رد خاص للمخوّلين', id()),
+    r('member', 'افحص حالة العضو والكتم الحالي من Discord من غير تعديل', user()),
+    r('note', 'احفظ ملاحظة داخلية على قضية من غير إجراء على العضو', id(), text('note', 'ملاحظة لفريق الإشراف فقط، من غير أسرار', MAX_CASE_NOTE)),
+    r('followup', 'عيّن متابعة لقضية بموعد، من غير عقوبة أو إرسال تنبيه', id(), user('المشرف المسؤول؛ لو فاضي تبقى باسمك', false),
+      integer('hours', 'الساعات لحد الموعد؛ الافتراضي 24 ساعة', 1, MAX_FOLLOWUP_HOURS, false)),
+    r('done', 'اقفل المتابعة الإدارية لقضية من غير تأكيد العقوبة', id()),
+    r('queue', 'اعرض المتابعات والحالات غير المؤكدة في رد خاص', bool('mine', 'اعرض اللي مسؤول عنها أنت بس'), page()),
     r('appeal', 'قدّم استئنافًا لتنبيه يخصك', id(), reason()), r('review', 'راجع استئنافًا أنشأ تنبيهه مشرف آخر', id(), outcome(), reason()),
   ]),
   command('kick', 'عاين طرد عضو واحد ووافق بزر خاص قبل التنفيذ', 'memberModeration', [
@@ -125,7 +184,9 @@ export const adminCommands = [
   command('layout', 'جرد هيكل الرومات والرولات من غير استرجاع تلقائي', 'diagnostics', [
     r('capture', 'احفظ لقطة حالية للهيكل بدون محتوى الرسائل'), r('diff', 'اعرض تغييرات الهيكل مقارنة باللقطة'),
   ], { owner: true }),
-  command('room', 'تهدئة مؤقتة ووصول محدود ومراجعة الأذونات', 'room', [
+  command('room', 'قفل وتهدئة مؤقتة ووصول محدود ومراجعة الأذونات', 'room', [
+    r('lock', 'عاين قفل كتابة روم نصّي ووافق بزر خاص', integer('minutes', 'الدقايق قبل فك القفل', 1, 120),
+      channel('channel', 'اختياري: لو فاضي هيستخدم الروم الحالي', [C.GuildText], false)),
     r('slow', 'عاين أو طبّق تهدئة مؤقتة', channel(), integer('seconds', 'مدة Slow Mode بالثواني', 0, 21600),
       integer('minutes', 'مدة الإعداد المؤقت بالدقايق', 1, 120), bool('confirm', 'فعّل التنفيذ بدل المعاينة')),
     r('guest', 'وصول مؤقت لروم الضيوف المخصص', user(), integer('minutes', 'مدة الوصول بالدقايق', 1, 360)),

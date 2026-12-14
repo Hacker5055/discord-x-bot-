@@ -1,7 +1,8 @@
 const WEBHOOK_CREDENTIAL = /https?:\/\/(?:[a-z]+\.)?(?:discord\.com|discordapp\.com)\/api\/(?:v\d+\/)?webhooks\/\d+\/[a-z0-9_.-]+/giu;
 
 export function configuredSecrets(config) {
-  return [config.botToken, config.apiSecret, config.siteBridgeSecret, config.databaseUrl, config.databaseCa, config.tursoUrl, config.tursoAuthToken];
+  return [config.botToken, config.apiSecret, config.siteBridgeSecret, config.databaseUrl, config.databaseCa, config.tursoUrl,
+    config.tursoAuthToken, config.ai?.apiKey];
 }
 
 export function createRedactor(secrets = []) {

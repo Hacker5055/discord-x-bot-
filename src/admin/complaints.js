@@ -39,11 +39,11 @@ export function queueComplaint(c, a, r, { fromForm = false } = {}) {
 }
 
 function matches(c, a, record, notice) {
-  return record && !record.closedAt && record.channelId && equal(record.notice?.scope, notice.scope) && equal(complaintScope(c, a), notice.scope);
+  return record && !record.closedAt && record.channelId && !record.notice?.cancelled && equal(record.notice?.scope, notice.scope) && equal(complaintScope(c, a), notice.scope);
 }
 
 const rosterDue = (notice, now) => notice.roster === 'pending' && !(notice.rosterRetryAt > now);
-const due = (notice, now) => notice?.dueAt <= now && !(notice.bodyUntil > now) &&
+const due = (notice, now) => !notice?.cancelled && notice?.dueAt <= now && !(notice.bodyUntil > now) &&
   (rosterDue(notice, now) || notice.targets.some((t) => t.state === 'queued' && !(t.retryAt > now)));
 
 function compact(notice) {
@@ -231,7 +231,7 @@ export function complaintActions(c, verifiedRoom) {
         ...(notice.roster === 'pending' ? ['حصر أعضاء الرول لسه في الانتظار.'] : []),
         ...(notice.roster === 'unavailable' ? ['تعذّر حصر الرول. راجع Server Members Intent وصندوق الفريق.'] : []),
         ...(notice.roster === 'limited' ? ['وصلنا لحد حصر الأعضاء. باقي الفريق يتابع صندوق التذاكر الخاص.'] : []),
-        ...(notice.roster === 'cancelled' ? ['التنبيهات الباقية اتلغت بسبب الإغلاق أو تغيّر الإعداد أو انتهاء المهلة.'] : [])];
+        ...(notice.roster === 'cancelled' || notice.cancelled ? ['التنبيهات الباقية اتلغت بسبب الإغلاق أو تغيّر الإعداد أو انتهاء المهلة.'] : [])];
     },
   };
 }

@@ -1,5 +1,6 @@
 import { escapeMarkdown } from 'discord.js';
 import { AppError } from '../lib/errors.js';
+import { isSnowflake } from '../lib/catalog.js';
 import { createRedactor } from '../lib/redact.js';
 import { DAY } from './time.js';
 import { queueJob, requireStore } from './store.js';
@@ -9,6 +10,10 @@ export const SITE_ORIGIN = 'https://black-x-anime.ai.studio';
 const MAX_CATALOG = 500;
 const MAX_EPISODES = 2500;
 const MAX_FOLLOWS = 1000;
+const MAX_WATCHLIST = 30;
+const MAX_WATCHLIST_TOTAL = 2500;
+const WATCHLIST_PAGE = 10;
+const watchEntries = (state, userId) => state.watchlists?.[userId] ?? {};
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 const validId = (id) => typeof id === 'string' && idPattern.test(id) && !Object.hasOwn(Object.prototype, id) && id !== 'prototype';
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -69,6 +74,26 @@ function findAnime(state, query) {
     throw new AppError('AMBIGUOUS_ANIME', 'فيه أكتر من عمل مطابق. اختار الاسم أو المعرّف من المقترحات.');
   }
   return found[0];
+}
+
+// Small public-only projection for the assistant; never pass the catalog URL or user records to a model.
+export function assistantReferences(catalog, question, redact) {
+  const normalizeWords = (text) => normalize(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const query = ` ${normalizeWords(question)} `;
+  const wanted = Object.entries(genres).filter(([, [, pattern]]) => pattern.test(query)).map(([key]) => key);
+  const short = /قصير|\bshort\b/u.test(query);
+  const ranked = [];
+  for (const item of Object.values(catalog ?? {})) {
+    if (typeof item?.title !== 'string' || item.title.length > 100 || redact(item.title) !== item.title || !Array.isArray(item.genres)) continue;
+    const words = normalizeWords(item.title);
+    const named = words.length >= 3 && query.includes(` ${words} `);
+    const fits = (wanted.length || short) && wanted.every((genre) => item.genres.includes(genre)) &&
+      (!short || (Number.isInteger(item.episodes) && item.episodes > 0 && item.episodes <= 13));
+    if (named || fits) ranked.push({ item, named });
+  }
+  return ranked.sort((l, r) => Number(r.named) - Number(l.named) || (r.item.rating ?? 0) - (l.item.rating ?? 0) || l.item.title.localeCompare(r.item.title))
+    .slice(0, 4).map(({ item }) => ({ title: item.title, genres: item.genres.filter((key) => Object.hasOwn(genres, key)).map((key) => genres[key][0]),
+      episodes: Number.isInteger(item.episodes) ? item.episodes : null }));
 }
 
 export function createAnimeService({ store, secrets, now = Date.now }) {
@@ -154,6 +179,54 @@ export function createAnimeService({ store, secrets, now = Date.now }) {
           state.follows[userId] = [...selected, id];
         }
         return [`📡 هنبعتلك في الخاص لما حلقة جديدة من **${escapeMarkdown(title)}** تنزل. لإيقافها: /follow remove anime:${id}.`];
+      });
+    },
+    async watchlistChoices(userId, action, query) {
+      if (!store || !isSnowflake(userId) || typeof query !== 'string') return [];
+      const state = await store.read();
+      if (action === 'add') return matches(state, query).slice(0, 25).map(({ id, title }) => ({ name: title, value: id }));
+      if (!['progress', 'remove'].includes(action)) return [];
+      const q = normalize(query);
+      return Object.keys(watchEntries(state, userId)).map((id) => ({ name: state.catalog[id]?.title ?? id, value: id }))
+        .filter(({ name, value }) => normalize(name).includes(q) || normalize(value).includes(q)).slice(0, 25);
+    },
+    async watchlist(userId, action, { anime, episode, page = 1 } = {}) {
+      if (!isSnowflake(userId)) throw invalid();
+      const db = requireStore(store);
+      if (action === 'list') {
+        const state = await db.read();
+        const entries = Object.entries(watchEntries(state, userId)).sort(([, l], [, r]) => r.at - l.at);
+        const pages = Math.max(1, Math.ceil(entries.length / WATCHLIST_PAGE));
+        if (!Number.isInteger(page) || page < 1 || page > pages) throw new AppError('WATCHLIST_PAGE', `اختار صفحة من ١ إلى ${pages}.`);
+        return [`🎬 قائمة مشاهدتك · ${page}/${pages}`, ...entries.slice((page - 1) * WATCHLIST_PAGE, page * WATCHLIST_PAGE)
+          .map(([id, progress]) => `• **${escapeMarkdown(state.catalog[id]?.title ?? id)}** · ${progress.episode ? `آخر حلقة: ${progress.episode}` : 'لسه ما بدأتش'}${state.catalog[id] ? '' : ' · مش موجود في الكتالوج حاليًا'}`),
+          ...(!entries.length ? ['القائمة فاضية. استخدم /watchlist add عشان تحفظ أنمي.'] : [])];
+      }
+      if (!['add', 'progress', 'remove'].includes(action) || typeof anime !== 'string' || !anime.trim() || anime.length > 100) throw invalid();
+      return db.update((state) => {
+        const lists = state.watchlists ??= {};
+        const current = watchEntries(state, userId);
+        const item = Object.hasOwn(current, anime) && !Object.hasOwn(state.catalog, anime) ? { id: anime } : findAnime(state, anime);
+        const { id, title, episodes } = item;
+        const name = escapeMarkdown(title ?? id);
+        if (action === 'remove') {
+          if (Object.hasOwn(current, id)) delete current[id];
+          if (!Object.keys(current).length) delete lists[userId];
+          return [`**${name}** مش موجود في قائمتك دلوقتي.`];
+        }
+        if (!title) throw new AppError('ANIME_NOT_FOUND', 'العمل مش موجود في الكتالوج دلوقتي. ممكن تشيله من قائمتك.');
+        if (action === 'progress' && !Object.hasOwn(current, id)) throw new AppError('WATCHLIST_NOT_SAVED', 'احفظ العمل الأول بـ /watchlist add.');
+        const value = episode ?? (action === 'add' ? current[id]?.episode ?? 0 : undefined);
+        if (!Number.isInteger(value) || value < 0 || value > (episodes ?? 10_000)) {
+          throw new AppError('WATCHLIST_EPISODE', `رقم آخر حلقة لازم يكون بين ٠ و${episodes ?? 10_000}.`);
+        }
+        if (!Object.hasOwn(current, id) && (Object.keys(current).length >= MAX_WATCHLIST ||
+          Object.values(lists).reduce((sum, entries) => sum + Object.keys(entries).length, 0) >= MAX_WATCHLIST_TOTAL)) {
+          throw new AppError('WATCHLIST_LIMIT', 'وصلت للحد الأقصى لقائمة المشاهدة. شيل عمل قديم قبل الإضافة.');
+        }
+        current[id] = { episode: value, at: now() };
+        lists[userId] = current;
+        return [`اتحفظ **${name}** في قائمتك الخاصة · ${value ? `آخر حلقة شوفتها: ${value}` : 'لسه ما بدأتش'}. مفيش تنبيه أو DM.`];
       });
     },
     async recommend(query) {
