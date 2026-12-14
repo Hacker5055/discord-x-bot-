@@ -1,4 +1,4 @@
-import { ChannelType as C, PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
+import { ChannelType as C, Collection, PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
 import { createAdministration } from '../../src/admin/index.js';
 import { createCatalogMonitor } from '../../src/admin/catalog-status.js';
 import { createInteractionHandler } from '../../src/bot.js';
@@ -15,10 +15,11 @@ export const STRANGER = '100000000000000012';
 export const DIM = '100000000000000013';
 export const ANIME = { id: 'demo-1', title: 'Demo Anime', url: `${SITE_ORIGIN}/anime/demo`, episodes: 12, genres: ['mystery'] };
 
-export async function adminFixture({ voice = false, automod = false, setup = false, bridgeSecret, welcome = false } = {}) {
+export async function adminFixture({ voice = false, automod = false, setup = false, bridgeSecret, welcome = false, env, aiFetch } = {}) {
   const api = new MemoryDiscord();
   const store = createMemoryStore();
-  const config = readConfig({ ...fixtureEnv(), ...(voice ? { BX_ADMIN_VOICE: '1' } : {}), ...(automod ? { BX_ADMIN_AUTOMOD: '1' } : {}), BX_SITE_BRIDGE_SECRET: bridgeSecret, BX_WELCOME: welcome ? '1' : undefined });
+  const config = readConfig({ ...fixtureEnv(), ...(voice ? { BX_ADMIN_VOICE: '1' } : {}), ...(automod ? { BX_ADMIN_AUTOMOD: '1' } : {}),
+    BX_SITE_BRIDGE_SECRET: bridgeSecret, BX_WELCOME: welcome ? '1' : undefined, ...env });
   const logs = [];
   const log = createLogger({ write: (value) => logs.push(value) });
   const clock = { at: Date.parse('2027-01-01T10:00:00Z') };
@@ -28,7 +29,7 @@ export async function adminFixture({ voice = false, automod = false, setup = fal
   const catalogMonitor = createCatalogMonitor();
   const roles = createRoleService(context);
   const anime = createAnimeService({ store, secrets: [config.botToken, config.apiSecret, config.siteBridgeSecret], now });
-  const restart = () => createAdministration({ ...context, roles, catalogMonitor });
+  const restart = () => createAdministration({ ...context, roles, catalogMonitor, aiFetch });
   const admin = restart();
   const runSetup = createProvisioner(context);
   const invoke = createInteractionHandler({ ...context, roles, admin, runSetup, community: { store, anime, now } });
@@ -48,19 +49,23 @@ export async function adminFixture({ voice = false, automod = false, setup = fal
     for (const id of users) api.members.get(id).roles.push(role.id);
     return role;
   };
-  const make = ({ by = OWNER_ID, channel = publicRoom, command, action, fields = {}, customId, messageId, modal = false, ownerId = api.ownerId, guildId = GUILD_ID } = {}) => {
+  const make = ({ by = OWNER_ID, channel = publicRoom, command, action, fields = {}, customId, messageId, modal = false, targetMessage, targetId = targetMessage?.id, autocomplete = false, ownerId = api.ownerId, guildId = GUILD_ID } = {}) => {
     const replies = [];
     const value = (k) => fields[k] ?? null;
+    const selected = (k) => fields[k] ? new Collection([[fields[k].id, fields[k]]]) : null;
     return {
       replies, id: api.nextId(), guildId, user: { id: by, bot: by === BOT_ID }, guild: { ownerId, channels: { get cache() {
         return new Map(api.channels.map(({ id, type, parent_id }) => [id, { id, type, parentId: parent_id }]));
       } } }, channelId: channel?.id,
       channel: { guildId, type: channel?.type, id: channel?.id }, appPermissions: new PermissionsBitField(BigInt(botRole.permissions)),
       memberPermissions: new PermissionsBitField(by === OWNER_ID ? P.ManageGuild : 0n),
-      isChatInputCommand: () => !customId, isButton: () => Boolean(customId) && !modal, isModalSubmit: () => modal, customId, message: messageId && { id: messageId },
+      isChatInputCommand: () => !customId && !targetId && !autocomplete, isButton: () => Boolean(customId) && !modal,
+      isModalSubmit: () => modal, isFromMessage: () => Boolean(messageId), isAutocomplete: () => autocomplete,
+      isMessageContextMenuCommand: () => Boolean(targetId), targetMessage, targetId, customId, message: messageId && { id: messageId },
       commandName: command, options: { getSubcommand: () => action, getString: value, getChannel: value,
         getBoolean: value, getRole: value, getUser: value, getInteger: value, getFocused: () => fields.focused },
-      fields: { getTextInputValue: value },
+      fields: { getTextInputValue: value, getSelectedChannels: selected, getSelectedRoles: selected, getStringSelectValues: (k) => [value(k)] },
+      async respond(choices) { this.responded = true; replies.push(['respond', choices]); },
       async showModal(payload) { this.replied = true; replies.push(['modal', payload.toJSON()]); },
       async deferReply(payload) { this.deferred = true; replies.push(['defer', payload]); },
       async deferUpdate() { this.deferred = true; replies.push(['update']); },

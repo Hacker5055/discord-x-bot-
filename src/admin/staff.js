@@ -3,9 +3,12 @@ import { timestamp } from '../community/ui.js';
 import { AppError } from '../lib/errors.js';
 import { audit, auditLine, denied, fixedChoice, future, idOf, limits, memberRef, notFound, requestAt,
   safeTitle, stale, TEAMS } from './core.js';
-import { detailLines, requestLine, requestTeam } from './records.js';
+import { detailLines, priorityIndex, requestLine, requestTeam } from './records.js';
+import { savedShifts } from './shifts.js';
 
-const openFor = (a, team) => Object.values(a.requests).filter((r) => requestTeam[r.kind] === team && !r.closedAt).sort((l, r) => l.at - r.at);
+const openFor = (s, team, reports) => Object.values(s.a.requests).filter((r) => requestTeam[r.kind] === team && !r.closedAt &&
+  (r.kind !== 'message_report' || reports.canRead(s, r)))
+  .sort((l, r) => (team === 'support' ? priorityIndex(r) - priorityIndex(l) : 0) || l.at - r.at);
 const taskLine = (t) => `• \`${t.id}\` · ${memberRef(t.assignee)} · ${timestamp(t.dueAt)} · ${safeTitle(t.title)}${t.doneAt ? ' · خلصت' : ''}`;
 const taskList = (a, team) => Object.values(a.tasks).filter((t) => t.team === team && !t.doneAt).sort((l, r) => l.dueAt - r.dueAt);
 const median = (nums) => {
@@ -14,24 +17,26 @@ const median = (nums) => {
   return (sorted[Math.floor((nums.length - 1) / 2)] + sorted[Math.floor(nums.length / 2)]) / 2;
 };
 
-export function staffActions(c, ticket) {
+export function staffActions(c, ticket, reports) {
   const scope = (i, team) => c.session(i, { team: fixedChoice(TEAMS, team) });
   return {
     async inbox(i, { team }) {
       const s = await scope(i, team);
-      const list = openFor(s.a, team);
+      const list = openFor(s, team, reports);
       return [`📋 ${team}: ${list.length} طلب مفتوح`, ...list.slice(0, 20).map(requestLine), ...(!list.length ? ['مفيش طلبات مستنية.'] : [])];
     },
     async detail(i, { team, id }) {
-      if (team === 'support') return ticket.staffDetail(i, { id });
       const s = await scope(i, team);
       const r = requestAt(s.a.requests, id);
+      if (team === 'support' && r.kind === 'ticket') return ticket.staffDetail(i, { id }, s);
+      if (team === 'support' && r.kind === 'message_report') return reports.detail(i, { id }, s);
       if (requestTeam[r.kind] !== team) throw notFound();
       return detailLines(r);
     },
     async audit(i, { team }) {
       const s = await scope(i, team);
-      const items = s.a.audit.filter((entry) => entry.team === team).slice(-20).reverse();
+      const items = s.a.audit.filter((entry) => entry.team === team && (!entry.action.startsWith('message_report_') ||
+        s.owner || reports.canRead(s, s.a.requests[entry.target]))).slice(-20).reverse();
       return [`📋 آخر إجراءات ${team}`, ...items.map(auditLine), ...(!items.length ? ['السجل فاضي.'] : [])];
     },
     async task(i, { team, title, user, due }) {
@@ -67,8 +72,9 @@ export function staffActions(c, ticket) {
       const s = await scope(i, team);
       const outstanding = taskList(s.a, team);
       const ended = Object.values(s.a.tasks).filter((t) => t.team === team && t.doneAt >= c.now() - DAY).sort((l, r) => r.doneAt - l.doneAt);
-      const requests = openFor(s.a, team);
+      const requests = openFor(s, team, reports);
       return [`🗂️ تسليم وردية ${team}`, `طلبات مستنية: ${requests.length} · مهام مفتوحة: ${outstanding.length}.`,
+        `ورديات مسجّلة لسه وقتها: ${savedShifts(s.a, team, c.now()).length}. للتأكد من التفويض الحالي: \`/staff roster team:${team}\`.`,
         ...outstanding.slice(0, 15).map(taskLine), 'المهام اللي خلصت آخر ٢٤ ساعة:', ...ended.slice(0, 10).map(taskLine),
         ...(ended.length ? [] : ['مفيش.'])];
     },
@@ -77,7 +83,7 @@ export function staffActions(c, ticket) {
       const time = c.now() - 7 * DAY;
       const rows = Object.values(s.a.requests).filter((r) => r.kind === 'ticket');
       const opened = rows.filter((r) => r.openedAt >= time);
-      const closed = rows.filter((r) => r.openedAt && r.closedAt >= time);
+      const closed = rows.filter((r) => r.openedAt && (r.closedAt >= time || r.closures?.some(({ at }) => at >= time)));
       const first = opened.filter((r) => r.firstReplyAt).map((r) => r.firstReplyAt - r.openedAt);
       const value = median(first);
       return ['📈 دعم BLACK X · آخر ٧ أيام', `اتفتحت: ${opened.length} · اتقفلت: ${closed.length} · لسه مفتوحة: ${rows.filter((r) => r.openedAt && !r.closedAt).length}.`,

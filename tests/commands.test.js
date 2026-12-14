@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Events, MessageFlags, PermissionFlagsBits, PermissionsBitField, Status } from 'discord.js';
+import { ApplicationCommandType, Events, MessageFlags, PermissionFlagsBits, PermissionsBitField, Status } from 'discord.js';
 import { botHealth, createBot, createInteractionHandler } from '../src/bot.js';
 import { registerCommands } from '../src/bootstrap.js';
 import { announcementPayload } from '../src/commands/announce.js';
@@ -48,12 +48,37 @@ test('bootstrap fetches the bot and registers all commands on the configured gui
   assert.equal(registration.guildId, GUILD_ID);
   assert.equal(registration.applicationId, BOT_ID);
   assert.deepEqual(registration.commands.map(({ name }) => name), [
-    'setup', 'announce', 'role', 'status', 'arena', 'party', 'follow', 'recommend', 'adhkar', 'prayer', 'daily', 'ramadan', 'seerah',
-    'admin', 'help', 'ticket', 'staff', 'mod', 'kick', 'timeout', 'untimeout', 'kb', 'incident', 'access', 'layout', 'room', 'guide', 'welcome',
-    'idea', 'content', 'discussion', 'calendar', 'my', 'schedule', 'automod', 'server', 'rules',
+    'setup', 'announce', 'role', 'status', 'arena', 'party', 'follow', 'recommend', 'watchlist', 'adhkar', 'prayer', 'daily', 'ramadan', 'seerah',
+    'ask', 'admin', 'help', 'ticket', 'staff', 'mod', 'kick', 'timeout', 'untimeout', 'kb', 'incident', 'access', 'layout', 'room', 'guide', 'welcome',
+    'idea', 'content', 'discussion', 'calendar', 'my', 'schedule', 'automod', 'server', 'rules', 'بلّغ عن الرسالة',
   ]);
   assert.deepEqual(registration.commands[0].options.map(({ name }) => name), ['dry_run', 'scope']);
   assert.deepEqual(registration.commands[2].options.map(({ name }) => name), ['grant', 'revoke']);
+  assert.equal(registration.commands.at(-1).type, ApplicationCommandType.Message);
+  assert.equal(registration.commands.at(-1).options, undefined);
+  const owner = registration.commands.find(({ name }) => name === 'admin');
+  const { options: ask } = registration.commands.find(({ name }) => name === 'ask');
+  assert.deepEqual(ask.map(({ name, required }) => [name, required]), [['question', true], ['tone', false], ['spoilers', false]]);
+  assert.deepEqual([ask[0].min_length, ask[0].max_length], [2, 800]);
+  assert.deepEqual(ask[1].choices.map(({ value }) => value), ['auto', 'funny', 'serious']);
+  const staff = registration.commands.find(({ name }) => name === 'staff');
+  const ticket = registration.commands.find(({ name }) => name === 'ticket');
+  const mod = registration.commands.find(({ name }) => name === 'mod');
+  assert.equal(owner.default_member_permissions, String(PermissionFlagsBits.ManageGuild));
+  for (const [command, action, required, optional = []] of [
+    [owner, 'staff_access', ['user'], ['channel']], [owner, 'settings_history', [], ['area', 'page']], [owner, 'dashboard', []],
+    [owner, 'ai', [], ['enabled', 'channel']], [owner, 'exposure', [], ['area', 'page']], [owner, 'support_sla', [], ['normal_hours', 'urgent_hours']],
+    [mod, 'desk', [], ['user']], [staff, 'focus', [], ['view', 'page', 'category']],
+    [staff, 'clock_in', ['team'], ['minutes']], [staff, 'clock_out', ['team'], ['user']], [staff, 'roster', ['team']],
+    [ticket, 'triage', ['id'], ['category', 'waiting', 'followup_hours']], [ticket, 'release', ['id']],
+    [ticket, 'note', ['id', 'note']], [ticket, 'notes', ['id'], ['page']], [ticket, 'remove_note', ['id', 'note_id']],
+    [mod, 'member', ['user']], [mod, 'note', ['id', 'note']], [mod, 'followup', ['id'], ['user', 'hours']],
+    [mod, 'done', ['id']], [mod, 'queue', [], ['mine', 'page']],
+  ]) {
+    const { options } = command.options.find(({ name }) => name === action);
+    assert.deepEqual(options.map(({ name, required }) => [name, required]),
+      [...required.map((name) => [name, true]), ...optional.map((name) => [name, false])]);
+  }
   for (const [name, flag, options] of [
     ['kick', PermissionFlagsBits.KickMembers, ['user', 'reason']],
     ['timeout', PermissionFlagsBits.ModerateMembers, ['user', 'duration', 'reason']],

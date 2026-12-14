@@ -99,8 +99,8 @@ export function plannedAcl(c, ch, { profile, roleId }) {
 export const syncedChildren = (channels, ch) => ch.type !== C.GuildCategory ? [] : channels
   .filter((row) => row.parent_id === ch.id && equal(acl(row), acl(ch))).map((row) => row.id).sort();
 
-export function checkAclWrite(c, w, ch, before, after) {
-  c.botNeeds(w, ch, EDIT);
+export function checkAclWrite(c, w, ch, before, after, required = EDIT) {
+  c.botNeeds(w, ch, required);
   const botOverwrites = before.filter((o) => (o.type === 1 && o.id === c.botId) ||
     (o.type === 0 && w.botMember.roles.includes(o.id)));
   if (botOverwrites.some((o) => BigInt(o.allow) & P.ManageRoles)) return;

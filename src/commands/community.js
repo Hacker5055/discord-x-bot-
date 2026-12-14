@@ -107,6 +107,25 @@ const followCommand = {
   },
 };
 
+const watchlistCommand = {
+  data: command('watchlist', 'قائمة مشاهدة خاصة من غير رسائل أو تنبيهات')
+    .addSubcommand((sub) => sub.setName('add').setDescription('احفظ أنمي في قائمتك الخاصة').addStringOption(followAnimeOption))
+    .addSubcommand((sub) => sub.setName('progress').setDescription('سجّل آخر حلقة شوفتها').addStringOption(followAnimeOption)
+      .addIntegerOption((o) => o.setName('episode').setDescription('رقم آخر حلقة؛ 0 لو لسه ما بدأتش').setMinValue(0).setMaxValue(10_000).setRequired(true)))
+    .addSubcommand((sub) => sub.setName('remove').setDescription('شيل أنمي من قائمتك').addStringOption(followAnimeOption))
+    .addSubcommand((sub) => sub.setName('list').setDescription('اعرض قائمتك الخاصة')
+      .addIntegerOption((o) => o.setName('page').setDescription('رقم الصفحة').setMinValue(1).setMaxValue(3))),
+  run(i, { community }) {
+    const action = i.options.getSubcommand();
+    return requireCommunity(community).anime.watchlist(i.user.id, action, action === 'list'
+      ? { page: i.options.getInteger('page') ?? 1 }
+      : { anime: i.options.getString('anime', true), ...(action === 'progress' ? { episode: i.options.getInteger('episode', true) } : {}) });
+  },
+  autocomplete(i, { community }) {
+    return requireCommunity(community).anime.watchlistChoices(i.user.id, i.options.getSubcommand(), i.options.getFocused());
+  },
+};
+
 const recommendCommand = {
   data: command('recommend', 'BLACK Z: اقتراح أنمي من كتالوج الموقع بدون حرق')
     .addStringOption((opt) => required(opt, 'query', 'وصف اللي بتحبّه، مثال: أنمي غموض قصير من غير حرق', 180)),
@@ -161,7 +180,7 @@ const dailyCommand = {
 };
 
 export const communityCommands = [makeQuizCommand('arena', 'anime', 'تحدّي الأنمي الجماعي'), partyCommand, followCommand,
-  recommendCommand, adhkarCommand, prayerCommand, dailyCommand, ramadanCommand, makeQuizCommand('seerah', 'seerah', 'مسابقة السيرة والقرآن')];
+  recommendCommand, watchlistCommand, adhkarCommand, prayerCommand, dailyCommand, ramadanCommand, makeQuizCommand('seerah', 'seerah', 'مسابقة السيرة والقرآن')];
 
 const stale = () => new AppError('OLD_BUTTON', 'الزر ده مش صالح ليك أو الكارت قديم. افتح الأمر من جديد.');
 

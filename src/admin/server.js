@@ -8,9 +8,10 @@ import { checkAclWrite, checkProfile, equal, observedChange, planChannels, PROFI
 import { rulesRoom } from './rules.js';
 import { approvedSetupChanges, checkHiddenChildren, describeSupportSetup, hiddenChannelShapes,
   materializeSupportSetup, planSupportSetup } from './support-setup.js';
+import { hasOpenTicket } from './records.js';
 
 const TTL = 5 * 60_000;
-const openTickets = (a) => Object.values(a.requests).some((r) => r.kind === 'ticket' && !r.closedAt);
+const openTickets = (a) => Object.values(a.requests).some(hasOpenTicket);
 const server = (a) => a.server ??= { profiles: {} };
 const ensureVersion = (a, version) => { if (a.version !== version) throw stale(); };
 const noSupportSetup = (missing) => new AppError('SERVER_PREPARE_SUPPORT', `كمّل الاختيارات الناقصة في /server prepare: ${missing.join('، ')}.`);

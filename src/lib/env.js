@@ -34,6 +34,18 @@ function optionalRefs(env, keys, envKey, parse = readId) {
   return Object.freeze(Object.fromEntries(entries));
 }
 
+function readAssistant(env, otherSecrets) {
+  const apiKey = env.BX_AI_API_KEY?.trim();
+  if (!apiKey) return undefined;
+  if (!/^sk-[a-zA-Z0-9_-]{16,509}$/.test(apiKey) || apiKey.startsWith('sk-admin-') || otherSecrets.includes(apiKey)) throw invalid('BX_AI_API_KEY');
+  const model = env.BX_AI_MODEL?.trim() || 'gpt-4.1-mini';
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(model) || model.startsWith('sk-') ||
+    otherSecrets.some((secret) => secret && model.includes(secret))) throw invalid('BX_AI_MODEL');
+  const limit = env.BX_AI_DAILY_LIMIT?.trim() || '60';
+  if (!/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 300) throw invalid('BX_AI_DAILY_LIMIT');
+  return Object.freeze({ apiKey, model, dailyLimit: Number(limit) });
+}
+
 export function readConfig(env = process.env) {
   const botToken = env.DISCORD_BOT_TOKEN?.trim();
   const apiSecret = env.BOT_API_SECRET;
@@ -58,6 +70,7 @@ export function readConfig(env = process.env) {
     botToken, apiSecret, guildId, ownerId, port, categoryId, channelIds,
     adminVoice: env.BX_ADMIN_VOICE === '1', adminAutoMod: env.BX_ADMIN_AUTOMOD === '1',
     welcomeGateway: env.BX_WELCOME === '1', siteBridgeSecret,
+    ai: readAssistant(env, [botToken, apiSecret, siteBridgeSecret, env.TURSO_AUTH_TOKEN?.trim()]),
     databaseUrl: env.DATABASE_URL?.trim() || undefined, databaseCa: env.BX_DATABASE_CA?.trim() || undefined,
     tursoUrl: env.TURSO_DATABASE_URL?.trim() || undefined, tursoAuthToken: env.TURSO_AUTH_TOKEN?.trim() || undefined,
     roleIds: optionalRefs(env, ROLE_KEYS, roleEnv),

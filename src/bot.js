@@ -1,5 +1,7 @@
-import { Client, Events, GatewayIntentBits, MessageFlags, Status } from 'discord.js';
+import { ApplicationCommandType, Client, Events, GatewayIntentBits, MessageFlags, Status } from 'discord.js';
 import { adminUnavailable, opensAdminForm, submitsAdminForm } from './admin/index.js';
+import { deskNoteSubmit, isPrivatePanelMessage, panelControl } from './admin/private-panels.js';
+import { settingsSubmit, settingsTab } from './admin/settings.js';
 import { commands } from './commands/index.js';
 import { communityButton } from './commands/community.js';
 import { NO_MENTIONS } from './community/ui.js';
@@ -28,10 +30,11 @@ export function createInteractionHandler(dependencies) {
   const { config, log } = dependencies;
   return async (interaction) => {
     const chat = interaction.isChatInputCommand?.();
+    const message = interaction.isMessageContextMenuCommand?.();
     const button = interaction.isButton?.() && interaction.customId?.startsWith('bx:');
     const modal = interaction.isModalSubmit?.() && submitsAdminForm(interaction.customId);
     const autocomplete = interaction.isAutocomplete?.();
-    if (!chat && !button && !modal && !autocomplete) return;
+    if (!chat && !message && !button && !modal && !autocomplete) return;
     const command = commands.get(interaction.commandName);
     if (autocomplete) {
       let choices = [];
@@ -49,13 +52,19 @@ export function createInteractionHandler(dependencies) {
       if (interaction.guildId !== config.guildId) {
         throw new AppError('GUILD_NOT_ALLOWED', 'البوت مخصص لسيرفر BLACK X الرسمي فقط.', 403);
       }
-      if (chat && !command) throw new AppError('UNKNOWN_COMMAND', 'الأمر غير معروف. أعد تسجيل أوامر السيرفر.');
+      const messageCommand = command?.data.type === ApplicationCommandType.Message;
+      if ((chat || message) && (!command || Boolean(message) !== messageCommand)) {
+        throw new AppError('UNKNOWN_COMMAND', 'الأمر غير معروف. أعد تسجيل أوامر السيرفر.');
+      }
       if (button && opensAdminForm(interaction.customId)) {
         if (!dependencies.admin) throw adminUnavailable();
         await interaction.showModal(dependencies.admin.form(interaction));
         return;
       }
-      if (button && (interaction.customId.startsWith('bx:a:') || interaction.customId.startsWith('bx:x:train:'))) {
+      const panelUpdate = (button && panelControl(interaction.customId)) || (modal && deskNoteSubmit(interaction.customId));
+      if ((panelUpdate && isPrivatePanelMessage(interaction)) ||
+        (button && (interaction.customId.startsWith('bx:a:') || interaction.customId.startsWith('bx:x:train:') || settingsTab(interaction.customId))) ||
+        (modal && settingsSubmit(interaction.customId) && interaction.isFromMessage?.())) {
         await interaction.deferUpdate();
         updating = true;
       } else await interaction.deferReply({ flags: EPHEMERAL });
@@ -88,6 +97,7 @@ export function createInteractionHandler(dependencies) {
 export function createBot(dependencies) {
   const { config, log, admin } = dependencies;
   const intents = [GatewayIntentBits.Guilds];
+  if (admin?.assistant?.available) intents.push(GatewayIntentBits.GuildMessages);
   if (admin?.core.store && config.welcomeGateway) intents.push(GatewayIntentBits.GuildMembers);
   if (admin?.core.store && config.adminVoice) intents.push(GatewayIntentBits.GuildVoiceStates);
   if (admin?.core.store && config.adminAutoMod) intents.push(GatewayIntentBits.AutoModerationExecution);
@@ -112,6 +122,10 @@ export function createBot(dependencies) {
   client.on(Events.InteractionCreate, (interaction) => {
     void handleInteraction(interaction).catch(() => log.warn('interaction_handler_failed'));
   });
+  if (admin?.assistant?.available) {
+    // Discord supplies the text of messages that mention the bot without the privileged Message Content intent.
+    client.on(Events.MessageCreate, (message) => void admin.assistant.mention(message).catch((error) => log.warn('ai_gateway_failed', errorFields(error))));
+  }
   if (admin?.core.store) {
     if (config.welcomeGateway) {
       const welcome = (member) => void admin.welcome.join(member).catch((error) => log.warn('welcome_failed', errorFields(error)));

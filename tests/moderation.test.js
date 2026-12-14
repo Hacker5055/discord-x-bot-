@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MessageFlags, PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
+import { ChannelType as C, MessageFlags, PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
 import { AppError, DiscordApiError } from '../src/lib/errors.js';
-import { adminFixture, asText, own, REVIEWER, STRANGER, user } from './fixtures/admin.js';
-import { BOT_ID, BOT_ROLE_ID, FAKE_BOT_TOKEN, MEMBER_ID, MISSING_MEMBER_ID, MOD_ID, OTHER_GUILD_ID, OWNER_ID } from './fixtures/discord.js';
+import { adminFixture, asText, group, own, REVIEWER, STRANGER, user } from './fixtures/admin.js';
+import { BOT_ID, BOT_ROLE_ID, FAKE_BOT_TOKEN, GUILD_ID, MEMBER_ID, MISSING_MEMBER_ID, MOD_ID, OTHER_GUILD_ID, OWNER_ID } from './fixtures/discord.js';
 
 const MIN = 60_000;
 const flags = P.KickMembers | P.ModerateMembers;
@@ -280,4 +280,73 @@ test('private case history is scoped to moderators; /my only shows the caller’
   await activate(f, false);
   includes(await f.admin.mod.cases(f.make(), {}), two.id);
   assert.equal(f.api.writes.length, before);
+});
+
+test('owner-only kick policy and timeout cap apply before the native write and invalidate earlier offers', async () => {
+  const f = await ready();
+  const [, old] = await confirmOffer(f);
+  const config = (i, kick, max_timeout) => f.admin.config.moderation_policy(i, { kick, max_timeout });
+  await assert.rejects(config(staff(f), 'owner', 15), { code: 'OWNER_REQUIRED' });
+  await assert.rejects(config(f.make(), 'team', 40321), { code: 'ADMIN_RANGE' });
+  await config(f.make(), 'owner', 15);
+  await assert.rejects(f.admin.button(staff(f, { customId: old })), { code: 'MOD_KICK_OWNER_ONLY' });
+  await assert.rejects(f.admin.memberModeration.kick(staff(f), args()), { code: 'MOD_KICK_OWNER_ONLY' });
+  await assert.rejects(f.admin.memberModeration.timeout(staff(f), args(MEMBER_ID, { duration: '16m' })), { code: 'MOD_TIMEOUT_POLICY' });
+  await assert.rejects(f.admin.memberModeration.timeout(f.make(), args(MEMBER_ID, { duration: '1h' })), { code: 'MOD_TIMEOUT_POLICY' });
+  assert.deepEqual(hits(f), []);
+  const [, valid] = await confirmOffer(f, { i: f.make() });
+  await f.admin.button(f.make({ customId: valid }));
+  assert.equal(hits(f)[0].operation, 'kickMember');
+});
+
+const privateLog = async (f) => f.chan(C.GuildText, 'mod-audit', { permission_overwrites: [group(GUILD_ID, 0n, P.ViewChannel),
+  group(f.modRole.id, P.ViewChannel), own(BOT_ID, P.ViewChannel)] });
+
+test('case detail is private and the optional log posts confirmed case metadata once without reasons or mentions', async () => {
+  const f = await ready();
+  const log = await privateLog(f);
+  await assert.rejects(f.admin.config.moderation_log(f.make(), { channel: f.publicRoom }), { code: 'ADMIN_PRIVATE_DESTINATION' });
+  await assert.rejects(f.admin.config.moderation_log(staff(f), { channel: log }), { code: 'OWNER_REQUIRED' });
+  await f.admin.config.moderation_log(f.make(), { channel: log });
+  const i = staff(f);
+  await f.admin.memberModeration.timeout(i, args());
+  assert.equal((await records(f))[i.id].log.status, 'queued');
+  assert.equal(f.api.messages.length, 0);
+  await Promise.all([f.restart().tick(), f.restart().tick()]);
+  const [message] = f.api.messages;
+  assert.equal(f.api.messages.length, 1);
+  assert.equal(message.channelId, log.id);
+  assert.deepEqual(message.data.allowed_mentions, { parse: [] });
+  includes(message, i.id);
+  excludes(message, args().reason);
+  assert.equal((await records(f))[i.id].log.status, 'sent');
+  await assert.rejects(f.admin.mod.case(f.make({ by: MEMBER_ID }), { id: i.id }), { code: 'ADMIN_SCOPE' });
+  const detail = staff(f, { command: 'mod', action: 'case', fields: { id: i.id } });
+  await f.invoke(detail);
+  assert.equal(detail.replies[0][1].flags, MessageFlags.Ephemeral);
+  includes(detail.replies, args().reason);
+  includes(detail.replies, 'وصل');
+});
+
+test('a moderation log fails closed on fresh ACL drift or an ambiguous POST and will not replay after restart', async () => {
+  const f = await ready();
+  const log = await privateLog(f);
+  await f.admin.config.moderation_log(f.make(), { channel: log });
+  const i = staff(f);
+  await f.admin.memberModeration.timeout(i, args());
+  f.api.channel(log.id).permission_overwrites.push(own(STRANGER, P.ViewChannel));
+  await f.admin.tick();
+  assert.equal(f.api.messages.length, 0);
+  assert.equal((await records(f))[i.id].log.status, 'skipped');
+  f.api.channel(log.id).permission_overwrites.pop();
+  const post = f.api.createMessage.bind(f.api);
+  f.api.createMessage = async (...args) => { await post(...args); throw new DiscordApiError(502); };
+  const j = staff(f);
+  await f.admin.memberModeration.untimeout(j, args());
+  await f.restart().tick();
+  assert.equal((await records(f))[j.id].log.status, 'unknown');
+  await f.restart().tick();
+  assert.equal(f.api.messages.length, 1);
+  await f.admin.config.moderation_log(f.make(), {});
+  assert.equal((await f.store.read()).admin.moderation.log, undefined);
 });

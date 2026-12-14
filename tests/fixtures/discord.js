@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { ChannelType } from 'discord.js';
+import { AuditLogEvent as A, ChannelType } from 'discord.js';
 import { compareRoles } from '../../src/discord/permissions.js';
 import { DiscordApiError } from '../../src/lib/errors.js';
 
@@ -170,10 +170,14 @@ export class MemoryDiscord {
     return this.copy(Object.assign(channel, data));
   }
 
+  recordChannelAudit({ channelId, action, actor, reason, changes, options }) {
+    const id = String((BigInt(this.now() - 1420070400000) << 22n) + BigInt(this.channelAudits.length + 1));
+    this.channelAudits.push({ id, target_id: channelId, action_type: action, user_id: actor, reason, changes, options });
+  }
+
   offsetSlowMode(channelId, value, actor, reason) {
     const channel = this.channel(channelId);
-    const id = String((BigInt(this.now() - 1420070400000) << 22n) + BigInt(this.channelAudits.length + 1));
-    this.channelAudits.push({ id, target_id: channelId, action_type: 11, user_id: actor, reason,
+    this.recordChannelAudit({ channelId, action: A.ChannelUpdate, actor, reason,
       changes: [{ key: 'rate_limit_per_user', old_value: channel.rate_limit_per_user ?? 0, new_value: value }] });
     channel.rate_limit_per_user = value;
   }
@@ -181,6 +185,12 @@ export class MemoryDiscord {
   async getChannelAudits(guildId, after) {
     this.check(guildId);
     this.add('getChannelAudits', 'GET', { after });
+    return { audit_log_entries: this.copy(this.channelAudits.filter(({ id, action_type }) => action_type === A.ChannelUpdate && BigInt(id) > BigInt(after)).slice(0, 100)) };
+  }
+
+  async getRoomAudits(guildId, after) {
+    this.check(guildId);
+    this.add('getRoomAudits', 'GET', { after });
     return { audit_log_entries: this.copy(this.channelAudits.filter(({ id }) => BigInt(id) > BigInt(after)).slice(0, 100)) };
   }
 
@@ -191,18 +201,22 @@ export class MemoryDiscord {
     return this.copy(channel);
   }
 
-  async putOverwrite(channelId, userId, data) {
-    this.add('putOverwrite', 'PUT', { channelId, userId, data });
+  async putOverwrite(channelId, userId, data, { reason, actor = BOT_ID } = {}) {
+    this.add('putOverwrite', 'PUT', { channelId, userId, data, reason });
     const overwrites = this.channel(channelId).permission_overwrites;
     const index = overwrites.findIndex(({ id }) => id === userId);
     if (index < 0) overwrites.push(this.copy({ id: userId, ...data }));
     else overwrites[index] = this.copy({ id: userId, ...data });
+    this.recordChannelAudit({ channelId, action: index < 0 ? A.ChannelOverwriteCreate : A.ChannelOverwriteUpdate, actor, reason,
+      options: { id: userId, type: String(data.type) } });
   }
 
-  async deleteOverwrite(channelId, userId) {
-    this.add('deleteOverwrite', 'DELETE', { channelId, userId });
+  async deleteOverwrite(channelId, userId, { reason, actor = BOT_ID } = {}) {
+    this.add('deleteOverwrite', 'DELETE', { channelId, userId, reason });
     const channel = this.channel(channelId);
+    const row = channel.permission_overwrites.find(({ id }) => id === userId);
     channel.permission_overwrites = channel.permission_overwrites.filter(({ id }) => id !== userId);
+    if (row) this.recordChannelAudit({ channelId, action: A.ChannelOverwriteDelete, actor, reason, options: { id: userId, type: String(row.type) } });
   }
 
   async moveMember(guildId, userId, channelId) {

@@ -7,6 +7,8 @@ import { truncate } from '../lib/catalog.js';
 import { AppError, DiscordApiError, errorFields } from '../lib/errors.js';
 import { adminOf, audit, denied, fixedChoice, idOf, isMissing, limits, live, memberRef, requestAt, roomRef,
   safeTitle, stale, TEXT_ROOMS, within } from './core.js';
+import { restoreLock, roomLockActions } from './locks.js';
+import { moderationRole } from './moderation.js';
 
 const v = P.ViewChannel;
 const s = P.SendMessages;
@@ -143,7 +145,7 @@ export function diagnosticActions(c) {
 function reserveLease(c, ctx, info) {
   return c.edit((a) => {
     const prior = a.leases[info.key];
-    if (prior) throw new AppError('ADMIN_ACTIVE_LEASE', 'فيه إعداد مؤقت على نفس المورد. راجعه من /room leases الأول.', 409);
+    if (prior || a.leases[`lock:${info.channelId}`]) throw new AppError('ADMIN_ACTIVE_LEASE', 'فيه إعداد مؤقت على نفس المورد. راجعه من /room leases الأول.', 409);
     limits(a.leases, 60);
     a.leases[info.key] = info;
     audit(a, info.team, `${info.kind}_reserved`, info.by, info.channelId, info.at);
@@ -168,6 +170,7 @@ async function applyTemporary(c, ctx, record, write) {
 export function roomActions(c) {
   const put = (ch, subject, data) => c.api.putOverwrite(ch.id, subject, { type: 1, ...data });
   return {
+    ...roomLockActions(c, scopeTarget),
     async slow(i, { channel, seconds, minutes, confirm }) {
       within(seconds, 0, 21600); within(minutes, 1, 120);
       const id = idOf(channel?.id);
@@ -224,6 +227,7 @@ export function roomActions(c) {
       const at = c.now();
       await c.edit((a) => {
         if (a.proposals[id]) return;
+        if (a.leases[`lock:${ctx.channel.id}`]) throw stale();
         for (const [key, p] of Object.entries(a.proposals)) if (p.until + DAY < at) delete a.proposals[key];
         limits(a.proposals, 80);
         a.proposals[id] = { id, by: ctx.by, sourceId: i.channelId, subject, channelId: ctx.channel.id, before, after, at,
@@ -249,7 +253,7 @@ export function roomActions(c) {
         protection(c, ctx);
         const p = requestAt(ctx.a.proposals, id);
         if (p.by === ctx.by || p.subject === ctx.by) throw denied();
-        if (p.status !== 'pending' || p.until <= c.now() || ctx.a.leases[`guest:${p.channelId}:${p.subject}`] ||
+        if (p.status !== 'pending' || p.until <= c.now() || ctx.a.leases[`lock:${p.channelId}`] || ctx.a.leases[`guest:${p.channelId}:${p.subject}`] ||
           !eq(memberOverwrite(ctx.channel, p.subject), p.before)) throw stale();
         if (!confirm) return [`معاينة \`${p.id}\`: ${memberRef(p.subject)} في ${roomRef(p.channelId)}. ${over(p.before, v)} → ${over(p.after, v)}. استخدم confirm:true للتنفيذ.`];
         const [origin, subject] = await Promise.all([c.api.getMember(c.guildId, p.by), c.api.getMember(c.guildId, p.subject)]);
@@ -261,7 +265,7 @@ export function roomActions(c) {
         c.botNeeds(ctx.w, ctx.channel, v, P.ManageRoles);
         await c.edit((a) => {
           const item = requestAt(a.proposals, id);
-          if (item.status !== 'pending' || c.now() >= item.until || a.leases[`guest:${p.channelId}:${p.subject}`]) throw stale();
+          if (item.status !== 'pending' || c.now() >= item.until || a.leases[`lock:${p.channelId}`] || a.leases[`guest:${p.channelId}:${p.subject}`]) throw stale();
           item.status = 'applying';
           item.approvedBy = ctx.by;
           audit(a, 'ops', 'access_applying', ctx.by, id, c.now());
@@ -284,8 +288,15 @@ export function roomActions(c) {
       });
     },
     async leases(i) {
-      const ctx = await c.session(i, { team: 'ops' });
-      const leases = Object.values(ctx.a.leases).filter((entry) => ctx.owner || ctx.a.teams.ops?.rooms.includes(entry.channelId)).slice(0, 20);
+      const ctx = await c.session(i, { types: TEXT_ROOMS, gated: false });
+      const allowed = (team, id) => ctx.a.teams[team]?.rooms.includes(id) && ctx.member.roles.includes(ctx.a.teams[team].roleId);
+      if (!ctx.owner) {
+        live(ctx.a);
+        if (ctx.member.pending || !(allowed('ops', ctx.channel?.id) || allowed('moderation', ctx.channel?.id) && moderationRole(c, ctx.w, ctx.a))) throw denied();
+      }
+      const leases = Object.values(ctx.a.leases).filter((entry) => ctx.owner || (entry.kind === 'lock' ?
+        allowed('moderation', ctx.channel?.id) && moderationRole(c, ctx.w, ctx.a) && allowed('moderation', entry.channelId) :
+        allowed('ops', ctx.channel?.id) && allowed('ops', entry.channelId))).slice(0, 20);
       return ['الإعدادات المؤقتة:', ...leases.map((r) => `• ${r.kind} \`${r.applyId}\` · ${roomRef(r.channelId)} · ${r.failed ? 'تعذّر الاسترجاع؛ راجع الأذونات يدويًا' : timestamp(r.dueAt)}`),
         ...(leases.length ? [] : ['مفيش.'])];
     },
@@ -313,7 +324,11 @@ export async function restoreLeases(c, snapshot) {
       const w = await c.world();
       const ch = w.channels.find(({ id }) => id === row.channelId);
       outcome = 'missing';
-      if (ch?.type === ChannelType.GuildText) {
+      if (row.kind === 'lock') {
+        // A missing list entry alone doesn't prove the channel was deleted.
+        const target = ch ?? await c.api.getChannel(row.channelId);
+        outcome = target.type === ChannelType.GuildText ? await restoreLock(c, w, target, row) : 'manual_review';
+      } else if (ch?.type === ChannelType.GuildText) {
         outcome = 'changed_elsewhere';
         if (row.kind === 'slow' && (ch.rate_limit_per_user ?? 0) === row.after) {
           if (await hasUntouchedSlowMode(c, w, row)) {
@@ -338,12 +353,13 @@ export async function restoreLeases(c, snapshot) {
       outcome = isMissing(error) ? 'missing' : undefined;
       if (!outcome) c.log.warn('admin_restore_failed', { kind: row.kind, ...errorFields(error) });
     }
+    if (outcome === 'defer') return;
     await c.edit((a) => {
       const lease = a.leases[row.key];
       if (lease?.applyId !== row.applyId) return;
-      if (outcome === 'unconfirmed') {
+      if (outcome === 'unconfirmed' || outcome === 'manual_review') {
         lease.failed = true;
-        audit(a, row.team, 'guest_restore_unconfirmed', undefined, row.channelId, c.now(), 'manual_review');
+        audit(a, row.team, `${row.kind}_restore_unconfirmed`, undefined, row.channelId, c.now(), 'manual_review');
       } else if (outcome) {
         delete a.leases[row.key];
         audit(a, row.team, `${row.kind}_ended`, undefined, row.channelId, c.now(), outcome);
